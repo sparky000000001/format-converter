@@ -1,0 +1,16 @@
+# 本机设置（可能包含个人输出目录）
+设置.json
+启动错误.log
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

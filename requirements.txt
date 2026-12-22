@@ -1,0 +1,2 @@
+Pillow>=10.0        # 图片读写/转换/缩放/EXIF 方向
+PyMuPDF>=1.24       # PDF 输出与 PDF 拆页（import pymupdf）
