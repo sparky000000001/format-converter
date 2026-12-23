@@ -3,6 +3,7 @@
 import ctypes
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -63,6 +64,24 @@ def unique_path(folder, stem, ext):
         candidate = os.path.join(folder, '%s_%d%s' % (stem, index, ext))
         index += 1
     return candidate
+
+
+INVALID_NAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+KNOWN_EXTS = {'.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tiff', '.tif',
+              '.gif', '.ico', '.pdf'}
+
+
+def sanitize_out_name(raw, ext=''):
+    """把用户预先填的输出文件名清成合法的 Windows 文件名主干（不带扩展名）。"""
+    text = INVALID_NAME_RE.sub('_', str(raw or '').strip())
+    text = text.strip().rstrip('. ')
+    if ext and text.lower().endswith('.' + ext.lower()):
+        text = text[:-(len(ext) + 1)].rstrip()
+    else:
+        stem, dot, suffix = text.rpartition('.')
+        if dot and stem and ('.' + suffix.lower()) in KNOWN_EXTS:
+            text = stem.rstrip()
+    return text[:80]
 
 
 def _prepare_image(image, fmt, max_edge=0):
@@ -222,7 +241,7 @@ class ConverterApp:
         self._last_out_dir = ''
 
         root.title('图片格式转换')
-        root.geometry('880x640')
+        root.geometry('900x680')
         root.configure(bg=BG)
         root.protocol('WM_DELETE_WINDOW', self.on_close)
 
@@ -323,6 +342,17 @@ class ConverterApp:
                  highlightbackground=LINE, highlightthickness=1).pack(
             side='left', padx=(6, 6), ipady=3)
         ttk.Button(row3, text='选择…', command=self.pick_out_dir).pack(side='left')
+
+        row4 = tk.Frame(opts, bg=BG)
+        row4.pack(fill='x', pady=(8, 0))
+        tk.Label(row4, text='输出文件名', bg=BG, fg=MUTED,
+                 font=('Microsoft YaHei UI', 9)).pack(side='left')
+        self.out_name_var = tk.StringVar(value=str(self.settings.get('out_name', '')))
+        tk.Entry(row4, textvariable=self.out_name_var, width=30, bd=0,
+                 highlightbackground=LINE, highlightthickness=1).pack(
+            side='left', padx=(6, 8), ipady=3)
+        tk.Label(row4, text='可选；留空沿用原文件名。只输出一个文件时用这个名字，多个文件自动加 _1、_2…（合并 PDF 用这个名字）',
+                 bg=BG, fg='#999999', font=('Microsoft YaHei UI', 9)).pack(side='left')
 
         foot = tk.Frame(self.root, bg=BG)
         foot.pack(fill='x', padx=16, pady=(10, 14))
@@ -468,8 +498,12 @@ class ConverterApp:
         out_dir = self.out_var.get().strip()
         if mode == 'custom' and not out_dir:
             raise ValueError('请先选择输出文件夹。')
+        raw_name = self.out_name_var.get().strip()
+        out_name = sanitize_out_name(raw_name, dict(FORMATS).get(fmt, ''))
+        if raw_name and not out_name:
+            raise ValueError('输出文件名无效，请换一个名称。')
         return {'format': fmt, 'quality': quality, 'max_edge': max_edge,
-                'mode': mode, 'out_dir': out_dir}
+                'mode': mode, 'out_dir': out_dir, 'out_name': out_name}
 
     def start(self):
         if self._running:
@@ -529,9 +563,12 @@ class ConverterApp:
                     if images and not self._stop.is_set():
                         try:
                             os.makedirs(folder, exist_ok=True)
-                            stem = os.path.splitext(
-                                os.path.basename(image_items[0]))[0]
-                            dst = unique_path(folder, '合并_%s' % stem, '.pdf')
+                            if cfg.get('out_name'):
+                                stem = cfg['out_name']
+                            else:
+                                stem = '合并_%s' % os.path.splitext(
+                                    os.path.basename(image_items[0]))[0]
+                            dst = unique_path(folder, stem, '.pdf')
                             if len(images) == 1:
                                 images[0].save(dst, 'PDF', resolution=150)
                             else:
@@ -560,10 +597,13 @@ class ConverterApp:
                                 image = _prepare_image(
                                     ImageOps.exif_transpose(opened), 'PDF',
                                     cfg['max_edge'])
-                            dst = unique_path(
-                                folder,
-                                os.path.splitext(os.path.basename(iid))[0],
-                                '.pdf')
+                            custom = cfg.get('out_name') or ''
+                            if custom:
+                                stem = ('%s_%d' % (custom, idx)
+                                        if len(image_items) > 1 else custom)
+                            else:
+                                stem = os.path.splitext(os.path.basename(iid))[0]
+                            dst = unique_path(folder, stem, '.pdf')
                             image.convert('RGB').save(dst, 'PDF', resolution=150)
                             done += 1
                             out_dirs.add(folder)
@@ -578,7 +618,7 @@ class ConverterApp:
             self.root.after(0, lambda: self._finished(done, skipped, failed))
             return
 
-        for iid in items:
+        for item_index, iid in enumerate(items, 1):
             if self._stop.is_set():
                 break
             processed += 1
@@ -588,7 +628,14 @@ class ConverterApp:
                 continue
             if self._is_pdf(iid):
                 try:
-                    saved, pages = self._pdf_to_images(iid, cfg, fmt, ext)
+                    custom = cfg.get('out_name') or ''
+                    if custom:
+                        base = ('%s_%d' % (custom, item_index)
+                                if len(items) > 1 else custom)
+                    else:
+                        base = ''
+                    saved, pages = self._pdf_to_images(
+                        iid, cfg, fmt, ext, out_name=base)
                     done += saved
                     out_dirs.add(self._out_folder(cfg, iid))
                     self._row(iid, '完成（%d 页 → %d 张）' % (pages, saved),
@@ -607,8 +654,13 @@ class ConverterApp:
             folder = self._out_folder(cfg, iid)
             try:
                 os.makedirs(folder, exist_ok=True)
-                dst = unique_path(
-                    folder, os.path.splitext(os.path.basename(iid))[0], '.' + ext)
+                custom = cfg.get('out_name') or ''
+                if custom:
+                    stem = ('%s_%d' % (custom, item_index)
+                            if len(items) > 1 else custom)
+                else:
+                    stem = os.path.splitext(os.path.basename(iid))[0]
+                dst = unique_path(folder, stem, '.' + ext)
                 convert_image(iid, dst, fmt, cfg['quality'], cfg['max_edge'])
             except Exception as exc:
                 failed += 1
@@ -631,11 +683,11 @@ class ConverterApp:
             return cfg['out_dir']
         return os.path.dirname(os.path.abspath(src))
 
-    def _pdf_to_images(self, src, cfg, fmt, ext):
+    def _pdf_to_images(self, src, cfg, fmt, ext, out_name=''):
         import pymupdf
         folder = self._out_folder(cfg, src)
         os.makedirs(folder, exist_ok=True)
-        stem = os.path.splitext(os.path.basename(src))[0]
+        stem = out_name or os.path.splitext(os.path.basename(src))[0]
         doc = pymupdf.open(src)
         saved = 0
         try:
@@ -696,6 +748,7 @@ class ConverterApp:
             'max_edge': self.edge_var.get(),
             'out_mode': self.out_mode.get(),
             'out_dir': self.out_var.get().strip(),
+            'out_name': self.out_name_var.get().strip(),
             'pdf_merge': bool(self.merge_var.get()),
         })
         self.settings = data
