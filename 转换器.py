@@ -285,6 +285,12 @@ class ConverterApp:
         scroll = ttk.Scrollbar(wrap, orient='vertical', command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side='right', fill='y')
+        self.tree.bind('<Delete>', lambda _e: self.remove_selected())
+        self.tree.bind('<BackSpace>', lambda _e: self.remove_selected())
+        self.tree.bind('<Button-3>', self._tree_menu)
+        self._menu = tk.Menu(self.root, tearoff=0)
+        self._menu.add_command(label='移除选中', command=self.remove_selected)
+        self._menu.add_command(label='清空列表', command=self.clear_list)
 
         opts = tk.Frame(self.root, bg=BG)
         opts.pack(fill='x', padx=16, pady=(10, 0))
@@ -459,14 +465,31 @@ class ConverterApp:
         else:
             self.status_var.set('拖入的图片已经在列表里了。')
 
+    def _tree_menu(self, event):
+        row = self.tree.identify_row(event.y)
+        if row:
+            if row not in self.tree.selection():
+                self.tree.selection_set(row)
+            self._menu.tk_popup(event.x_root, event.y_root)
+        else:
+            self._menu.tk_popup(event.x_root, event.y_root)
+
     def remove_selected(self):
-        for iid in self.tree.selection():
+        selected = self.tree.selection()
+        if not selected:
+            self.status_var.set('先点选要移除的条目（按 Ctrl / Shift 可多选），再按 Delete 或点「移除选中」。')
+            return
+        for iid in selected:
             self.tree.delete(iid)
         self.count_var.set('%d 张图片' % len(self.tree.get_children()))
+        self.status_var.set('已从列表移除 %d 项（只移除列表，不会删除磁盘上的原文件）。' % len(selected))
 
     def clear_list(self):
+        count = len(self.tree.get_children())
         self.tree.delete(*self.tree.get_children())
         self.count_var.set('0 张图片')
+        if count:
+            self.status_var.set('已清空列表（共 %d 项，不会删除磁盘上的原文件）。' % count)
 
     def pick_out_dir(self):
         folder = filedialog.askdirectory(parent=self.root, title='选择输出文件夹')
