@@ -239,6 +239,24 @@ def enable_file_drop(root, on_files):
         return False
 
 
+def refresh_file_drop(root):
+    """Tk 修改窗口透明度会重写扩展样式并清掉 WS_EX_ACCEPTFILES，变化后要重新注册拖放。"""
+    if sys.platform != 'win32':
+        return False
+    hwnd = getattr(root, '_drop_hwnd', None)
+    if not hwnd:
+        return False
+    try:
+        from ctypes import wintypes
+        shell32 = ctypes.windll.shell32
+        shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+        shell32.DragAcceptFiles.restype = None
+        shell32.DragAcceptFiles(wintypes.HWND(hwnd), True)
+        return True
+    except Exception:
+        return False
+
+
 # ------------------------------------------------------------------ 界面小部件
 # 参考 LeiBox 组件（C:\Users\27071\Desktop\LeiBox-main）：深色主按钮 / 细边次按钮 / 静默按钮
 # 的悬停过渡与按下位移、输入框聚焦描边、胶囊计数、轻量勾选/单选、圆角进度条、卡片容器。
@@ -2079,8 +2097,10 @@ def main():
                 root.attributes('-alpha', alpha)
                 if alpha < 1.0:
                     root.after(16, fade_in)
+                else:
+                    refresh_file_drop(root)
             except tk.TclError:
-                pass
+                refresh_file_drop(root)
 
         root.after(20, fade_in)
     except tk.TclError:
